@@ -9,6 +9,8 @@ export type ModoConteo =
   | 'LITRO'
   | 'GRAMO';
 
+export type TipoConteoTurno = 'APERTURA' | 'CAMBIO_TURNO' | 'CIERRE';
+
 export interface Sucursal {
   id: string;
   nombre: string;
@@ -22,6 +24,28 @@ export interface Usuario {
   nombre: string;
   role: Role;
   sucursalId?: string;
+  activo: boolean;
+  intentosFallidos: number;
+  bloqueadoHasta: string | null;
+}
+
+export interface BitacoraAcceso {
+  id: string;
+  fecha: string;
+  username: string;
+  usuarioId?: string;
+  evento: 'LOGIN_EXITOSO' | 'LOGIN_FALLIDO' | 'CUENTA_BLOQUEADA' | 'LOGOUT' | 'CAMBIO_ROL' | 'DESBLOQUEO';
+  detalle: string;
+}
+
+export interface AuditoriaProducto {
+  id: string;
+  fecha: string;
+  usuario: string;
+  accion: 'CREAR' | 'MODIFICAR' | 'INACTIVAR' | 'REACTIVAR';
+  productoId: string;
+  productoNombre: string;
+  cambios: string;
 }
 
 export interface UnidadMedida {
@@ -82,6 +106,10 @@ export interface ConteoManual {
   fecha: string;
   sucursalId: string;
   turno: 'MAÑANA' | 'NOCHE';
+  tipoConteo: TipoConteoTurno;
+  sellado: boolean;
+  selladoEn?: string;
+  selladoPor?: string;
   encargadoCajero: string;
   encargadoCocina: string;
   usuarioId: string;
@@ -125,35 +153,12 @@ export interface MovimientoKardex {
   sucursalId: string;
   productoId: string;
   productoNombre: string;
-  tipo: 'COMPRA' | 'ANULACION_COMPRA' | 'CONTEO_INGRESO' | 'CONTEO_EGRESO' | 'AJUSTE_CONSOLIDACION';
+  tipo: 'COMPRA' | 'ANULACION_COMPRA' | 'CONTEO_INGRESO' | 'CONTEO_EGRESO';
   cantidad: number;
   saldoAnterior: number;
   saldoNuevo: number;
   referencia: string;
   usuario: string;
-}
-
-export interface ConsolidacionDetalle {
-  productoId: string;
-  sku: string;
-  nombre: string;
-  conteoInicial: number;
-  compras: number;
-  salidas: number;
-  stockTeorico: number;
-  conteoFisico: number;
-  diferencia: number;
-  porcentajeVariacion: number;
-}
-
-export interface Consolidacion {
-  id: string;
-  fecha: string;
-  sucursalId: string;
-  estado: 'ABIERTA' | 'CERRADA';
-  usuarioCierre?: string;
-  fechaCierre?: string;
-  detalles: ConsolidacionDetalle[];
 }
 
 export interface MapeoPos {
@@ -193,13 +198,14 @@ export interface ConciliacionExcel {
 export interface SimpDatabase {
   sucursales: Sucursal[];
   usuarios: Usuario[];
+  bitacoraAccesos: BitacoraAcceso[];
+  auditoriaProductos: AuditoriaProducto[];
   unidades: UnidadMedida[];
   categorias: Categoria[];
   productos: Producto[];
   conteos: ConteoManual[];
   compras: Compra[];
   kardex: MovimientoKardex[];
-  consolidaciones: Consolidacion[];
   mapeosPos: MapeoPos[];
   conciliacionesExcel: ConciliacionExcel[];
 }

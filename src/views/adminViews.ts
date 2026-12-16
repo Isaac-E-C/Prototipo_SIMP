@@ -1,16 +1,19 @@
 import { api, downloadExcelExport } from '../api.js';
 import type {
+  AuditoriaProducto,
+  BitacoraAcceso,
   Categoria,
   Compra,
   ConciliacionExcel,
-  Consolidacion,
   ConteoManual,
   MapeoPos,
   ModoConteo,
   MovimientoKardex,
   Producto,
+  Role,
   Sucursal,
   UnidadMedida,
+  Usuario,
 } from '../types.js';
 
 function esc(s: string | number | null | undefined): string {
@@ -541,106 +544,187 @@ export async function renderUnidadesCategoriasView(container: HTMLElement): Prom
 }
 
 // ==========================================
-// 4. SPRINT 3: CONSOLIDACIÓN DE INVENTARIO
+// 4. RF009: ADMINISTRAR SISTEMA (Facade - Usuarios, Roles y Bitácora)
 // ==========================================
-export async function renderConsolidacionView(container: HTMLElement, sucursales: Sucursal[]): Promise<void> {
-  container.innerHTML = '<div class="card">Cargando consolidaciones...</div>';
-  const [consRes, conteosRes] = await Promise.all([
-    api<{ consolidaciones: Consolidacion[] }>('/api/consolidaciones'),
-    api<{ conteos: ConteoManual[] }>('/api/conteos'),
-  ]);
-
-  const hoy = new Date().toISOString().slice(0, 10);
-  const actual = consRes.consolidaciones[0] || null;
+export async function renderAdminSistemaView(container: HTMLElement, sucursales: Sucursal[]): Promise<void> {
+  container.innerHTML = '<div class="card">Cargando administración del sistema...</div>';
+  const data = await api<{
+    usuarios: Usuario[];
+    sucursales: Sucursal[];
+    bitacora: BitacoraAcceso[];
+    auditoriaProductos: AuditoriaProducto[];
+  }>('/api/admin/usuarios');
 
   container.innerHTML = `
     <div class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">Sprint 3 · Consolidación de Inventario (RF004)</h2>
-          <p class="card-subtitle">Stock Teórico = Conteo Inicial + Compras - Salidas · Comparación Teórico vs Físico y cierre formal</p>
+          <h2 class="card-title">Sprint 1 · Administración de Perfiles y Roles (RF009.1 – RF009.2)</h2>
+          <p class="card-subtitle">Patrón Facade · Control de roles, bloqueo automático tras 3 intentos fallidos y desbloqueo</p>
         </div>
       </div>
-      <div id="cons-feedback"></div>
-      <form id="form-cons" class="form-row">
+      <div id="usr-feedback"></div>
+      <form id="form-usuario" class="form-row">
+        <div class="field"><label>Usuario</label><input type="text" id="usr-username" placeholder="cajero.nuevo" required /></div>
+        <div class="field"><label>Contraseña</label><input type="password" id="usr-pass" placeholder="***" required /></div>
+        <div class="field"><label>Nombre completo</label><input type="text" id="usr-nombre" placeholder="Nombre Apellido" required /></div>
         <div class="field">
-          <label>Sucursal</label>
-          <select id="cons-suc">${sucursales.map((s) => `<option value="${s.id}">${esc(s.nombre)}</option>`).join('')}</select>
+          <label>Rol</label>
+          <select id="usr-role"><option value="CAJERO">CAJERO</option><option value="ADMIN">ADMIN</option></select>
         </div>
         <div class="field">
-          <label>Fecha</label>
-          <input type="date" id="cons-fecha" value="${hoy}" required />
+          <label>Sucursal (si Cajero)</label>
+          <select id="usr-suc">${sucursales.map((s) => `<option value="${s.id}">${esc(s.nombre)}</option>`).join('')}</select>
         </div>
-        <div class="field">
-          <label>Conteo Físico (Opcional)</label>
-          <select id="cons-conteo">
-            <option value="">-- Automático por fecha/sucursal --</option>
-            ${conteosRes.conteos.map((c) => `<option value="${c.id}">${esc(c.fecha)} (${esc(c.turno)}) - ${esc(c.encargadoCajero)}</option>`).join('')}
-          </select>
-        </div>
-        <button type="submit" class="btn btn-primary">Calcular Consolidación</button>
+        <button type="submit" class="btn btn-primary">Crear Perfil</button>
       </form>
 
-      ${
-        actual
-          ? `
-        <div class="form-row" style="justify-content: space-between; margin-top: 10px;">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Usuario</th><th>Nombre</th><th>Rol</th><th>Sucursal</th><th>Estado / Bloqueo</th><th>Acciones</th></tr></thead>
+          <tbody>
+            ${data.usuarios
+              .map((u) => {
+                const suc = sucursales.find((s) => s.id === u.sucursalId)?.nombre || '-';
+                const bloqueado = u.bloqueadoHasta && new Date(u.bloqueadoHasta).getTime() > Date.now();
+                return `
+                  <tr>
+                    <td><strong>${esc(u.username)}</strong></td>
+                    <td>${esc(u.nombre)}</td>
+                    <td><span class="badge badge-gray">${esc(u.role)}</span></td>
+                    <td>${esc(suc)}</td>
+                    <td>
+                      <span class="badge ${u.activo === false ? 'badge-red' : bloqueado ? 'badge-yellow' : 'badge-green'}">
+                        ${u.activo === false ? 'Inactivo' : bloqueado ? 'Bloqueado' : 'Activo'}
+                      </span>
+                    </td>
+                    <td style="display:flex;gap:6px;flex-wrap:wrap;">
+                      <button type="button" class="btn btn-secondary btn-sm btn-rol" data-id="${u.id}" data-role="${u.role}">
+                        Cambiar a ${u.role === 'ADMIN' ? 'CAJERO' : 'ADMIN'}
+                      </button>
+                      ${bloqueado ? `<button type="button" class="btn btn-primary btn-sm btn-unblock" data-id="${u.id}">Desbloquear</button>` : ''}
+                    </td>
+                  </tr>`;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header">
           <div>
-            <strong>Consolidación ${esc(actual.fecha)}</strong> ·
-            <span class="badge ${actual.estado === 'CERRADA' ? 'badge-green' : 'badge-yellow'}">${esc(actual.estado)}</span>
-            ${actual.usuarioCierre ? `<small style="margin-left:8px;color:#6b7280;">Cerrada por ${esc(actual.usuarioCierre)}</small>` : ''}
+            <h3 class="card-title">Bitácora Inmutable de Accesos (RF009.3 – RF009.4)</h3>
+            <p class="card-subtitle">Registro de inicios de sesión, intentos fallidos, bloqueos y cambios de rol</p>
           </div>
-          ${actual.estado === 'ABIERTA' ? `<button type="button" class="btn btn-dark btn-sm" id="btn-cerrar-cons" data-id="${actual.id}">Cerrar y Congelar Saldos</button>` : ''}
         </div>
-        <div class="table-wrap">
+        <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
           <table>
-            <thead>
-              <tr>
-                <th>SKU</th><th>Producto</th><th>Inicial</th><th>Compras</th><th>Salidas</th><th>Teórico</th><th>Físico</th><th>Diferencia</th><th>Var %</th>
-              </tr>
-            </thead>
+            <thead><tr><th>Fecha</th><th>Usuario</th><th>Evento</th><th>Detalle</th></tr></thead>
             <tbody>
-              ${actual.detalles
-                .map(
-                  (d) => `
-                <tr>
-                  <td>${esc(d.sku)}</td>
-                  <td><strong>${esc(d.nombre)}</strong></td>
-                  <td>${d.conteoInicial}</td>
-                  <td>${d.compras}</td>
-                  <td>${d.salidas}</td>
-                  <td><strong>${d.stockTeorico}</strong></td>
-                  <td><strong>${d.conteoFisico}</strong></td>
-                  <td><span class="badge ${d.diferencia === 0 ? 'badge-green' : d.diferencia > 0 ? 'badge-yellow' : 'badge-red'}">${d.diferencia}</span></td>
-                  <td>${d.porcentajeVariacion}%</td>
-                </tr>`
-                )
-                .join('')}
+              ${
+                data.bitacora.length === 0
+                  ? '<tr><td colspan="4">Sin eventos registrados aún.</td></tr>'
+                  : data.bitacora
+                      .map((b) => {
+                        const cls =
+                          b.evento === 'LOGIN_EXITOSO'
+                            ? 'badge-green'
+                            : b.evento === 'CUENTA_BLOQUEADA' || b.evento === 'LOGIN_FALLIDO'
+                              ? 'badge-red'
+                              : 'badge-gray';
+                        return `
+                          <tr>
+                            <td>${esc(b.fecha.slice(0, 19).replace('T', ' '))}</td>
+                            <td><strong>${esc(b.username)}</strong></td>
+                            <td><span class="badge ${cls}">${esc(b.evento)}</span></td>
+                            <td>${esc(b.detalle)}</td>
+                          </tr>`;
+                      })
+                      .join('')
+              }
             </tbody>
           </table>
-        </div>`
-          : '<div class="alert-banner alert-info">Aún no hay consolidaciones calculadas.</div>'
-      }
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Auditoría de Productos · Patrón Decorator (RF001)</h3>
+            <p class="card-subtitle">Trazabilidad automática generada por ProductoAuditoriaDecorator</p>
+          </div>
+        </div>
+        <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
+          <table>
+            <thead><tr><th>Fecha</th><th>Usuario</th><th>Acción</th><th>Producto</th><th>Cambios</th></tr></thead>
+            <tbody>
+              ${
+                data.auditoriaProductos.length === 0
+                  ? '<tr><td colspan="5">Sin modificaciones de productos registradas aún.</td></tr>'
+                  : data.auditoriaProductos
+                      .map(
+                        (a) => `
+                        <tr>
+                          <td>${esc(a.fecha.slice(0, 19).replace('T', ' '))}</td>
+                          <td>${esc(a.usuario)}</td>
+                          <td><span class="badge badge-yellow">${esc(a.accion)}</span></td>
+                          <td><strong>${esc(a.productoNombre)}</strong></td>
+                          <td>${esc(a.cambios)}</td>
+                        </tr>`
+                      )
+                      .join('')
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   `;
 
-  document.getElementById('form-cons')?.addEventListener('submit', async (e) => {
+  document.getElementById('form-usuario')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    await api('/api/consolidaciones/calcular', {
-      method: 'POST',
-      body: JSON.stringify({
-        sucursalId: (document.getElementById('cons-suc') as HTMLSelectElement).value,
-        fecha: (document.getElementById('cons-fecha') as HTMLInputElement).value,
-        conteoId: (document.getElementById('cons-conteo') as HTMLSelectElement).value || undefined,
-      }),
-    });
-    await renderConsolidacionView(container, sucursales);
+    const fb = document.getElementById('usr-feedback')!;
+    fb.innerHTML = '';
+    try {
+      await api('/api/admin/usuarios', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: (document.getElementById('usr-username') as HTMLInputElement).value,
+          password: (document.getElementById('usr-pass') as HTMLInputElement).value,
+          nombre: (document.getElementById('usr-nombre') as HTMLInputElement).value,
+          role: (document.getElementById('usr-role') as HTMLSelectElement).value as Role,
+          sucursalId: (document.getElementById('usr-suc') as HTMLSelectElement).value,
+        }),
+      });
+      await renderAdminSistemaView(container, sucursales);
+    } catch (err) {
+      fb.innerHTML = `<div class="alert-banner alert-error">${esc((err as Error).message)}</div>`;
+    }
   });
 
-  document.getElementById('btn-cerrar-cons')?.addEventListener('click', async (e) => {
-    const id = (e.target as HTMLElement).dataset.id!;
-    await api(`/api/consolidaciones/${id}/cerrar`, { method: 'POST' });
-    await renderConsolidacionView(container, sucursales);
+  container.querySelectorAll('.btn-rol').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const el = btn as HTMLElement;
+      const nextRole: Role = el.dataset.role === 'ADMIN' ? 'CAJERO' : 'ADMIN';
+      await api(`/api/admin/usuarios/${el.dataset.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ role: nextRole }),
+      });
+      await renderAdminSistemaView(container, sucursales);
+    });
+  });
+
+  container.querySelectorAll('.btn-unblock').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await api(`/api/admin/usuarios/${(btn as HTMLElement).dataset.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ desbloquear: true }),
+      });
+      await renderAdminSistemaView(container, sucursales);
+    });
   });
 }
 

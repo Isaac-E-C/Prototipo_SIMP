@@ -3,14 +3,14 @@ import { api, getToken, setToken } from './api.js';
 import type { Sucursal, Usuario } from './types.js';
 import { renderConteoManualView } from './views/conteoManualView.js';
 import {
+  renderAdminSistemaView,
   renderCatalogoView,
   renderComprasKardexView,
-  renderConsolidacionView,
   renderExcelPosView,
   renderUnidadesCategoriasView,
 } from './views/adminViews.js';
 
-type TabId = 'conteo' | 'excel' | 'catalogo' | 'unidades' | 'consolidacion' | 'compras';
+type TabId = 'conteo' | 'excel' | 'catalogo' | 'unidades' | 'sistema' | 'compras';
 
 let currentUser: Usuario | null = null;
 let sucursales: Sucursal[] = [];
@@ -102,11 +102,11 @@ function renderApp(): void {
     currentUser.role === 'ADMIN'
       ? [
           { id: 'excel', label: 'Excel POS & Conciliación' },
-          { id: 'conteo', label: 'Conteo Manual' },
-          { id: 'catalogo', label: 'Catálogo (S0)' },
-          { id: 'unidades', label: 'Unidades y Categorías (S1-S2)' },
-          { id: 'consolidacion', label: 'Consolidación (S3)' },
-          { id: 'compras', label: 'Compras y Kardex (S4)' },
+          { id: 'conteo', label: 'Conteo Manual (RF010)' },
+          { id: 'catalogo', label: 'Productos (RF001)' },
+          { id: 'unidades', label: 'Unidades y Categorías (RF002-003)' },
+          { id: 'compras', label: 'Compras y Kardex (RF005)' },
+          { id: 'sistema', label: 'Sistema y Auditoría (RF009)' },
         ]
       : [{ id: 'conteo', label: 'Conteo Manual' }];
 
@@ -160,8 +160,8 @@ function renderApp(): void {
     void renderCatalogoView(viewContainer);
   } else if (activeTab === 'unidades') {
     void renderUnidadesCategoriasView(viewContainer);
-  } else if (activeTab === 'consolidacion') {
-    void renderConsolidacionView(viewContainer, sucursales);
+  } else if (activeTab === 'sistema') {
+    void renderAdminSistemaView(viewContainer, sucursales);
   } else if (activeTab === 'compras') {
     void renderComprasKardexView(viewContainer, sucursales);
   }

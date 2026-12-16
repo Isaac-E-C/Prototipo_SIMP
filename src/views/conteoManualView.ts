@@ -107,7 +107,8 @@ export async function renderConteoManualView(
         </div>
         <div style="display:flex; gap:8px;">
           <button type="button" class="btn btn-secondary btn-sm" id="btn-cargar-ultimo">Cargar último conteo</button>
-          <button type="button" class="btn btn-primary" id="btn-guardar-conteo">Guardar Conteo de Turno</button>
+          <button type="button" class="btn btn-primary" id="btn-guardar-conteo">Guardar Conteo</button>
+          <button type="button" class="btn btn-dark" id="btn-sellar-conteo">Guardar y Sellar (Inmutable)</button>
         </div>
       </div>
 
@@ -134,6 +135,14 @@ export async function renderConteoManualView(
           <select id="cnt-turno">
             <option value="MAÑANA">MAÑANA</option>
             <option value="NOCHE">NOCHE</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="cnt-tipo">MOMENTO (RF010)</label>
+          <select id="cnt-tipo">
+            <option value="APERTURA">Apertura de Turno (RF010.1)</option>
+            <option value="CAMBIO_TURNO">Cambio / Entrega (RF010.2)</option>
+            <option value="CIERRE">Cierre de Turno (RF010.3)</option>
           </select>
         </div>
         <div class="field">
@@ -208,9 +217,10 @@ export async function renderConteoManualView(
             <tr>
               <th>Fecha</th>
               <th>Sucursal</th>
-              <th>Turno</th>
+              <th>Turno / Momento</th>
               <th>Encargados</th>
               <th>Total Trans. Mañana</th>
+              <th>Estado (RF010.3)</th>
               <th>Novedades</th>
             </tr>
           </thead>
@@ -326,7 +336,7 @@ export async function renderConteoManualView(
     }
   });
 
-  document.getElementById('btn-guardar-conteo')?.addEventListener('click', async () => {
+  const guardarConteo = async (sellado: boolean) => {
     const feedback = document.getElementById('conteo-feedback')!;
     feedback.innerHTML = '';
     try {
@@ -348,6 +358,8 @@ export async function renderConteoManualView(
           fecha: (document.getElementById('cnt-fecha') as HTMLInputElement).value,
           sucursalId: (document.getElementById('cnt-sucursal') as HTMLSelectElement).value,
           turno: (document.getElementById('cnt-turno') as HTMLSelectElement).value,
+          tipoConteo: (document.getElementById('cnt-tipo') as HTMLSelectElement).value,
+          sellado,
           encargadoCajero: (document.getElementById('cnt-cajero') as HTMLInputElement).value,
           encargadoCocina: (document.getElementById('cnt-cocina') as HTMLInputElement).value,
           items,
@@ -359,30 +371,56 @@ export async function renderConteoManualView(
         }),
       });
 
-      feedback.innerHTML = '<div class="alert-banner alert-success">Conteo guardado correctamente y actualizado en Kardex.</div>';
+      feedback.innerHTML = `<div class="alert-banner alert-success">${sellado ? 'Conteo guardado y SELLADO inmutablemente.' : 'Conteo guardado correctamente y actualizado en Kardex.'}</div>`;
       const updated = await api<{ conteos: ConteoManual[] }>('/api/conteos');
       const tbody = document.getElementById('conteo-historial-body');
-      if (tbody) tbody.innerHTML = renderHistorialRows(updated.conteos, sucursales);
+      if (tbody) {
+        tbody.innerHTML = renderHistorialRows(updated.conteos, sucursales);
+        bindSellarButtons();
+      }
     } catch (err) {
       feedback.innerHTML = `<div class="alert-banner alert-error">${escapeHtml((err as Error).message)}</div>`;
     }
-  });
+  };
+
+  function bindSellarButtons(): void {
+    container.querySelectorAll('.btn-sellar-row').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = (btn as HTMLElement).dataset.id!;
+        await api(`/api/conteos/${id}/sellar`, { method: 'POST' });
+        const updated = await api<{ conteos: ConteoManual[] }>('/api/conteos');
+        const tbody = document.getElementById('conteo-historial-body');
+        if (tbody) {
+          tbody.innerHTML = renderHistorialRows(updated.conteos, sucursales);
+          bindSellarButtons();
+        }
+      });
+    });
+  }
+  bindSellarButtons();
+
+  document.getElementById('btn-guardar-conteo')?.addEventListener('click', () => guardarConteo(false));
+  document.getElementById('btn-sellar-conteo')?.addEventListener('click', () => guardarConteo(true));
 }
 
 function renderHistorialRows(conteos: ConteoManual[], sucursales: Sucursal[]): string {
   if (conteos.length === 0) {
-    return '<tr><td colspan="6">Sin conteos registrados aún.</td></tr>';
+    return '<tr><td colspan="7">Sin conteos registrados aún.</td></tr>';
   }
   return conteos
     .map((c) => {
       const suc = sucursales.find((s) => s.id === c.sucursalId)?.nombre || c.sucursalId;
+      const estadoBadge = c.sellado
+        ? '<span class="badge badge-green">Sellado (Inmutable)</span>'
+        : `<button type="button" class="btn btn-dark btn-sm btn-sellar-row" data-id="${c.id}">Sellar Turno</button>`;
       return `
         <tr>
           <td><strong>${escapeHtml(c.fecha)}</strong></td>
           <td>${escapeHtml(suc)}</td>
-          <td><span class="badge badge-gray">${escapeHtml(c.turno)}</span></td>
+          <td><span class="badge badge-gray">${escapeHtml(c.turno)} · ${escapeHtml(c.tipoConteo || 'APERTURA')}</span></td>
           <td>${escapeHtml(c.encargadoCajero)} / ${escapeHtml(c.encargadoCocina || '-')}</td>
           <td>$ ${c.transaccionesManana.total.toFixed(2)}</td>
+          <td>${estadoBadge}</td>
           <td>${escapeHtml(c.novedades || '-')}</td>
         </tr>`;
     })

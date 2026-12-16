@@ -14,7 +14,7 @@ Documento maestro de arquitectura, alcance (Sprints 0–4 + Conteo Manual + Conc
   - **Procesamiento Excel**: `xlsx` (SheetJS) para lectura de `.xls` / `.xlsx` del sistema de facturación POS y exportación de reportes con columnas calculadas.
 - **Control de Roles (RBAC)**:
   - **Cajero (`CAJERO`)**: Acceso **exclusivo** al módulo de **Conteo Manual** (por sucursal y turno) y registro de novedades/transacciones de turno. No tiene acceso a carga de Excel POS ni módulos administrativos.
-  - **Administrador (`ADMIN`)**: Acceso completo a Carga/Conciliación de Excel POS y a los módulos de los **Sprints 0 al 4**.
+  - **Alcance Implementado**: Sprints 0 al 3 (hasta el 17/12/2026: `RF001`, `RF002`, `RF003`, `RF005`, `RF009`, `RF010`) + Conciliación Excel POS. Se excluyeron explícitamente requisitos de sprints posteriores (`RF004`, `RF006`, `RF007`, `RF008`, `RF011`, `RF012`, `RF013`).
 
 ---
 
@@ -48,8 +48,9 @@ Interfaz digital fiel a la hoja física utilizada por los cajeros, mejorada en u
 - **Sprint 0 — Catálogo Maestro de Materias Primas (`RF001.1` – `RF001.4`)**: CRUD completo, código SKU único, categoría, unidad de medida, stock mínimo `>= 0`, baja lógica (`activo = false`) sin perder historial.
 - **Sprint 1 — Unidades de Medida (`RF002.1` – `RF002.4`)**: Registro, edición de nombre y abreviatura únicos, listado con conteo de insumos vinculados, restricción de eliminación si hay insumos activos.
 - **Sprint 2 — Categorías de Inventario (`RF003.1` – `RF003.4`)**: Registro, edición, tarjetas con conteo dinámico de insumos asociados, inactivación controlada.
-- **Sprint 3 — Consolidación de Inventario (`RF004.1` – `RF004.3`)**: Cálculo teórico por sucursal (`Stock = Conteo Inicial + Compras - Salidas`), cuadro comparativo Teórico vs Físico, cierre y congelamiento formal con timestamp y usuario.
-- **Sprint 4 — Gestión de Compras y Kardex (`RF005.1` – `RF005.4`)**: Registro de órdenes de compra (RUC/razón social, sucursal, detalle, costos), recepción con incremento automático de stock y registro en Kardex, consulta histórica con filtros, anulación justificada con reverso de stock (validando no dejar saldo negativo).
+- **Gestión de Compras y Kardex (`RF005.1` – `RF005.4` · Facade)**: Registro de órdenes de compra (RUC 13 dígitos, razón social, sucursal, detalle, costos), recepción con incremento automático de stock y registro en Kardex, consulta histórica y anulación justificada con reverso de stock.
+- **Administrar Sistema (`RF009.1` – `RF009.4` · Facade)**: Autenticación segura, gestión de perfiles/roles, bloqueo por 3 intentos fallidos (15 min) y bitácora inmutable de accesos.
+- **Registrar Estado Físico del Inventario (`RF010.1` – `RF010.3` · Composite)**: Conteo de apertura, cambio/entrega de turno y cierre con sellado inmutable.
 
 ---
 
@@ -65,6 +66,7 @@ Interfaz digital fiel a la hoja física utilizada por los cajeros, mejorada en u
 - `[2026-12-15]` Implementación de backend TypeScript (`server/index.ts`, `server/db.ts`, `server/seed.ts`, `server/types.ts`) con RBAC (`ADMIN` / `CAJERO`), Sprints 0–4, Conteo Manual y procesamiento/exportación de Excel POS.
 - `[2026-12-15]` Implementación de frontend TypeScript + HTML + CSS (`src/main.ts`, `src/views/conteoManualView.ts`, `src/views/adminViews.ts`, `src/styles.css`).
 - `[2026-12-15]` Verificación de compilación (`npm.cmd run build`), aislamiento de rol `CAJERO` (`403` en rutas de Excel POS) y cálculo automático de las 2 columnas adicionales sobre `INVENTARIO 13 DICIEMBRE 2026Original.xls` (69 filas procesadas, diferencias exactas frente a `INVENTARIO 13 DICIEMBRE 2026.xls`).
+- `[2026-12-16]` Refactorización con Patrones de Diseño (`Decorator` en `RF001`, `Facade` en `RF002`/`RF005`/`RF009`, `Composite` en `RF003`/`RF010`), eliminación de `RF004` fuera de alcance, verificación automatizada y creación de `INFORME_PATRONES_DISENO_SIMP.md` y `DOCUMENTO_SISTEMA_CLIENTE_SIMP.md`.
 
 ---
 

@@ -4,12 +4,15 @@ import cors from 'cors';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
 import { database } from './db.js';
+import { AdminSistemaFacade } from './patterns/adminSistemaFacade.js';
+import { CategoriaService } from './patterns/categoriaComposite.js';
+import { GestionComprasFacade } from './patterns/compraFacade.js';
+import { ConteoTurnoGrupo, LineaConteoHoja } from './patterns/conteoComposite.js';
+import { ProductoAuditoriaDecorator, ProductoServiceBase, type IProductoService } from './patterns/productoDecorator.js';
+import { UnidadMedidaFacade } from './patterns/unidadFacade.js';
 import type {
   BloqueTransacciones,
-  Compra,
   ConciliacionExcel,
-  Consolidacion,
-  ConsolidacionDetalle,
   ConteoManual,
   FilaExcelPos,
   Role,
@@ -23,24 +26,22 @@ const upload = multer({ storage: multer.memoryStorage() });
 app.use(cors());
 app.use(express.json({ limit: '5mb' }));
 
+// Instanciación de Patrones de Diseño (Sprints 0–3)
+const adminFacade = new AdminSistemaFacade(database);
+const productoService: IProductoService = new ProductoAuditoriaDecorator(new ProductoServiceBase(database), database);
+const unidadFacade = new UnidadMedidaFacade(database);
+const categoriaService = new CategoriaService(database);
+const comprasFacade = new GestionComprasFacade(database);
+
 interface AuthRequest extends Request {
   user?: Usuario;
 }
 
-// Sesiones en memoria para el prototipo local
-const sessions = new Map<string, string>();
-
 function requireAuth(req: AuthRequest, res: Response, next: NextFunction): void {
   const token = req.headers.authorization?.replace('Bearer ', '').trim();
-  if (!token || !sessions.has(token)) {
-    res.status(401).json({ error: 'Sesión no válida o expirada.' });
-    return;
-  }
-  const userId = sessions.get(token)!;
-  const db = database.read();
-  const user = db.usuarios.find((u) => u.id === userId);
+  const user = adminFacade.validarToken(token);
   if (!user) {
-    res.status(401).json({ error: 'Usuario no encontrado.' });
+    res.status(401).json({ error: 'Sesión no válida o expirada.' });
     return;
   }
   req.user = user;
@@ -77,40 +78,60 @@ function calcBloqueTotal(b: Omit<BloqueTransacciones, 'total'>): BloqueTransacci
 }
 
 // ==========================================
-// AUTENTICACIÓN Y CATÁLOGOS BASE
+// RF009: ADMINISTRAR SISTEMA (Facade)
 // ==========================================
 app.post('/api/auth/login', (req: Request, res: Response) => {
-  const { username, password } = req.body as { username?: string; password?: string };
-  const db = database.read();
-  const user = db.usuarios.find(
-    (u) => u.username.toLowerCase() === String(username || '').trim().toLowerCase() && u.password === password
-  );
-  if (!user) {
-    res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
-    return;
+  try {
+    const { username, password } = req.body as { username?: string; password?: string };
+    const result = adminFacade.autenticar(username || '', password || '');
+    res.json({ ...result, sucursales: database.read().sucursales });
+  } catch (err) {
+    res.status(401).json({ error: (err as Error).message });
   }
-  const token = crypto.randomBytes(24).toString('hex');
-  sessions.set(token, user.id);
-  const { password: _, ...safeUser } = user;
-  res.json({ token, user: safeUser, sucursales: db.sucursales });
 });
 
 app.post('/api/auth/logout', requireAuth, (req: AuthRequest, res: Response) => {
   const token = req.headers.authorization?.replace('Bearer ', '').trim();
-  if (token) sessions.delete(token);
+  adminFacade.cerrarSesion(token, req.user);
   res.json({ ok: true });
 });
 
 app.get('/api/auth/me', requireAuth, (req: AuthRequest, res: Response) => {
-  const db = database.read();
   const { password: _, ...safeUser } = req.user!;
-  res.json({ user: safeUser, sucursales: db.sucursales });
+  res.json({ user: safeUser, sucursales: database.read().sucursales });
+});
+
+app.get('/api/admin/usuarios', requireAuth, requireRole('ADMIN'), (_req: AuthRequest, res: Response) => {
+  res.json({
+    usuarios: adminFacade.listarPerfiles(),
+    sucursales: database.read().sucursales,
+    bitacora: adminFacade.obtenerBitacoraInmutable().slice(0, 100),
+    auditoriaProductos: database.read().auditoriaProductos.slice(0, 100),
+  });
+});
+
+app.post('/api/admin/usuarios', requireAuth, requireRole('ADMIN'), (req: AuthRequest, res: Response) => {
+  try {
+    const creado = adminFacade.crearPerfil(req.body, req.user!.nombre);
+    res.status(201).json({ usuario: creado });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.put('/api/admin/usuarios/:id', requireAuth, requireRole('ADMIN'), (req: AuthRequest, res: Response) => {
+  try {
+    const actualizado = adminFacade.actualizarPerfilYRol(String(req.params.id), req.body, req.user!.nombre);
+    res.json({ usuario: actualizado });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
 });
 
 // ==========================================
-// CONTEO MANUAL (Cajero & Admin)
+// RF010: CONTEO MANUAL DE TURNO (Composite)
 // ==========================================
-app.get('/api/conteos/plantilla', requireAuth, (req: AuthRequest, res: Response) => {
+app.get('/api/conteos/plantilla', requireAuth, (_req: AuthRequest, res: Response) => {
   const db = database.read();
   const productosHoja = db.productos
     .filter((p) => p.activo && p.enHojaConteo)
@@ -141,42 +162,31 @@ app.post('/api/conteos', requireAuth, (req: AuthRequest, res: Response) => {
     return;
   }
 
+  // Patrón Composite: construir grupo de turno y validar todas las líneas antes de guardar
+  const dbRead = database.read();
+  const grupo = new ConteoTurnoGrupo();
+  for (const raw of body.items) {
+    const prod = dbRead.productos.find((p) => p.id === raw.productoId);
+    grupo.agregarLinea(new LineaConteoHoja(raw, prod));
+  }
+  const validacion = grupo.validar();
+  if (!validacion.valido) {
+    res.status(400).json({ error: validacion.errores.join(' ') });
+    return;
+  }
+
+  const itemsCalculados = grupo.obtenerItemsNormalizados();
   let saved: ConteoManual | null = null;
+
   database.update((db) => {
     const now = new Date().toISOString();
-    const itemsCalculados = body.items!.map((item) => {
+    for (const item of itemsCalculados) {
       const prod = db.productos.find((p) => p.id === item.productoId);
-      const factor = prod?.unidadesPorPaquete || 1;
-      const paquetes = Number(item.paquetes || 0);
-      const unidades = Number(item.unidades || 0);
-      const peq = Number(item.peq || 0);
-      const gr = Number(item.gr || 0);
-      let cantidadTotal = 0;
-
-      switch (prod?.modoConteo || item.modoConteo) {
-        case 'PAQUETE_UNIDAD':
-        case 'PAQUETE_BOTELLA':
-          cantidadTotal = round2(paquetes * factor + unidades);
-          break;
-        case 'PORCION_GRAMO':
-          cantidadTotal = round2(unidades * factor);
-          break;
-        case 'CANASTA_PEQ_GR':
-          cantidadTotal = round2(peq + gr);
-          break;
-        default:
-          cantidadTotal = round2(unidades);
-      }
-
-      const ingresar = Number(item.ingresar || 0);
-      const egresar = Number(item.egresar || 0);
-
-      // Registrar movimientos de ingreso/egreso en Kardex si aplican
       if (prod) {
         const saldoAnterior = prod.stockPorSucursal[sucursalId] ?? 0;
         let saldoNuevo = saldoAnterior;
-        if (ingresar > 0) {
-          saldoNuevo = round2(saldoNuevo + ingresar);
+        if (item.ingresar > 0) {
+          saldoNuevo = round2(saldoNuevo + item.ingresar);
           db.kardex.unshift({
             id: uid('kdx'),
             fecha: now,
@@ -184,16 +194,16 @@ app.post('/api/conteos', requireAuth, (req: AuthRequest, res: Response) => {
             productoId: prod.id,
             productoNombre: prod.nombre,
             tipo: 'CONTEO_INGRESO',
-            cantidad: ingresar,
+            cantidad: item.ingresar,
             saldoAnterior,
             saldoNuevo,
             referencia: `Conteo ${body.fecha} (${body.turno})`,
             usuario: user.nombre,
           });
         }
-        if (egresar > 0) {
+        if (item.egresar > 0) {
           const prev = saldoNuevo;
-          saldoNuevo = round2(Math.max(0, saldoNuevo - egresar));
+          saldoNuevo = round2(Math.max(0, saldoNuevo - item.egresar));
           db.kardex.unshift({
             id: uid('kdx'),
             fecha: now,
@@ -201,7 +211,7 @@ app.post('/api/conteos', requireAuth, (req: AuthRequest, res: Response) => {
             productoId: prod.id,
             productoNombre: prod.nombre,
             tipo: 'CONTEO_EGRESO',
-            cantidad: egresar,
+            cantidad: item.egresar,
             saldoAnterior: prev,
             saldoNuevo,
             referencia: `Conteo ${body.fecha} (${body.turno})`,
@@ -210,20 +220,7 @@ app.post('/api/conteos', requireAuth, (req: AuthRequest, res: Response) => {
         }
         prod.stockPorSucursal[sucursalId] = saldoNuevo;
       }
-
-      return {
-        productoId: item.productoId,
-        nombre: prod?.nombre || item.nombre,
-        modoConteo: prod?.modoConteo || item.modoConteo,
-        paquetes,
-        unidades,
-        peq,
-        gr,
-        cantidadTotal,
-        ingresar,
-        egresar,
-      };
-    });
+    }
 
     const emptyBloque: Omit<BloqueTransacciones, 'total'> = {
       responsable: '',
@@ -235,11 +232,16 @@ app.post('/api/conteos', requireAuth, (req: AuthRequest, res: Response) => {
       diferenciaCuadre: 0,
     };
 
+    const sellarAhora = Boolean(body.sellado);
     saved = {
       id: uid('cnt'),
       fecha: body.fecha!,
       sucursalId,
       turno: body.turno!,
+      tipoConteo: body.tipoConteo || 'APERTURA',
+      sellado: sellarAhora,
+      selladoEn: sellarAhora ? now : undefined,
+      selladoPor: sellarAhora ? user.nombre : undefined,
       encargadoCajero: body.encargadoCajero || user.nombre,
       encargadoCocina: body.encargadoCocina || '',
       usuarioId: user.id,
@@ -258,449 +260,147 @@ app.post('/api/conteos', requireAuth, (req: AuthRequest, res: Response) => {
   res.status(201).json({ conteo: saved });
 });
 
-// ==========================================
-// SPRINT 0: CATÁLOGO DE MATERIAS PRIMAS (ADMIN)
-// ==========================================
-app.get('/api/productos', requireAuth, requireRole('ADMIN'), (_req: AuthRequest, res: Response) => {
+app.post('/api/conteos/:id/sellar', requireAuth, (req: AuthRequest, res: Response) => {
+  const { id } = req.params;
   const db = database.read();
-  res.json({ productos: db.productos, categorias: db.categorias, unidades: db.unidades });
+  const conteo = db.conteos.find((c) => c.id === id);
+  if (!conteo) {
+    res.status(404).json({ error: 'Conteo no encontrado.' });
+    return;
+  }
+  if (conteo.sellado) {
+    res.status(400).json({ error: 'Este conteo ya se encuentra sellado e inmutable.' });
+    return;
+  }
+  database.update((d) => {
+    const target = d.conteos.find((c) => c.id === id)!;
+    target.sellado = true;
+    target.selladoEn = new Date().toISOString();
+    target.selladoPor = req.user!.nombre;
+    target.actualizadoEn = target.selladoEn;
+  });
+  res.json({ conteo: database.read().conteos.find((c) => c.id === id) });
+});
+
+// ==========================================
+// RF001: GESTIONAR PRODUCTOS (Decorator Auditoría)
+// ==========================================
+app.get('/api/productos', requireAuth, requireRole('ADMIN'), (req: AuthRequest, res: Response) => {
+  const filtro = String(req.query.q || '');
+  const db = database.read();
+  res.json({
+    productos: productoService.listar(filtro),
+    categorias: db.categorias,
+    unidades: db.unidades,
+    auditoria: db.auditoriaProductos.slice(0, 50),
+  });
 });
 
 app.post('/api/productos', requireAuth, requireRole('ADMIN'), (req: AuthRequest, res: Response) => {
-  const body = req.body;
-  const db = database.read();
-  const sku = String(body.sku || '').trim().toUpperCase();
-  const nombre = String(body.nombre || '').trim();
-  if (!sku || !nombre || !body.categoriaId || !body.unidadId) {
-    res.status(400).json({ error: 'SKU, nombre, categoría y unidad son obligatorios.' });
-    return;
+  try {
+    const created = productoService.crear(req.body, req.user!.nombre);
+    res.status(201).json({ producto: created });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
   }
-  if (Number(body.stockMinimo) < 0) {
-    res.status(400).json({ error: 'El stock mínimo debe ser mayor o igual a 0.' });
-    return;
-  }
-  if (db.productos.some((p) => p.sku.toUpperCase() === sku || p.nombre.toLowerCase() === nombre.toLowerCase())) {
-    res.status(409).json({ error: 'Ya existe una materia prima con ese SKU o nombre.' });
-    return;
-  }
-
-  let created = null;
-  database.update((d) => {
-    const maxOrder = d.productos.reduce((m, p) => Math.max(m, p.ordenConteo), 0);
-    created = {
-      id: uid('prod'),
-      sku,
-      nombre,
-      categoriaId: body.categoriaId,
-      unidadId: body.unidadId,
-      stockMinimo: Number(body.stockMinimo || 0),
-      activo: true,
-      modoConteo: body.modoConteo || 'UNIDAD',
-      unidadesPorPaquete: Number(body.unidadesPorPaquete || 1),
-      enHojaConteo: body.enHojaConteo ?? true,
-      ordenConteo: maxOrder + 1,
-      stockPorSucursal: {
-        'suc-carcelen': Number(body.stockInicial || 0),
-        'suc-eloy': Number(body.stockInicial || 0),
-        'suc-valle': Number(body.stockInicial || 0),
-      },
-    };
-    d.productos.push(created);
-  });
-  res.status(201).json({ producto: created });
 });
 
 app.put('/api/productos/:id', requireAuth, requireRole('ADMIN'), (req: AuthRequest, res: Response) => {
-  const { id } = req.params;
-  const body = req.body;
-  const db = database.read();
-  const idx = db.productos.findIndex((p) => p.id === id);
-  if (idx === -1) {
-    res.status(404).json({ error: 'Producto no encontrado.' });
-    return;
+  try {
+    const updated = productoService.actualizar(String(req.params.id), req.body, req.user!.nombre);
+    res.json({ producto: updated });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
   }
-  if (body.stockMinimo !== undefined && Number(body.stockMinimo) < 0) {
-    res.status(400).json({ error: 'El stock mínimo debe ser >= 0.' });
-    return;
-  }
-  database.update((d) => {
-    const p = d.productos[idx];
-    p.nombre = body.nombre ?? p.nombre;
-    p.categoriaId = body.categoriaId ?? p.categoriaId;
-    p.unidadId = body.unidadId ?? p.unidadId;
-    p.stockMinimo = body.stockMinimo !== undefined ? Number(body.stockMinimo) : p.stockMinimo;
-    p.modoConteo = body.modoConteo ?? p.modoConteo;
-    p.unidadesPorPaquete = body.unidadesPorPaquete !== undefined ? Number(body.unidadesPorPaquete) : p.unidadesPorPaquete;
-    p.enHojaConteo = body.enHojaConteo ?? p.enHojaConteo;
-    if (body.activo !== undefined) p.activo = Boolean(body.activo);
-  });
-  res.json({ producto: database.read().productos[idx] });
 });
 
 // ==========================================
-// SPRINT 1: UNIDADES DE MEDIDA (ADMIN)
+// RF002: UNIDADES DE MEDIDA (Facade)
 // ==========================================
 app.get('/api/unidades', requireAuth, requireRole('ADMIN'), (_req: AuthRequest, res: Response) => {
-  const db = database.read();
-  const data = db.unidades.map((u) => ({
-    ...u,
-    productosVinculados: db.productos.filter((p) => p.unidadId === u.id && p.activo).length,
-  }));
-  res.json({ unidades: data });
+  res.json({ unidades: unidadFacade.listarConVinculos() });
 });
 
 app.post('/api/unidades', requireAuth, requireRole('ADMIN'), (req: AuthRequest, res: Response) => {
-  const { nombre, abreviatura } = req.body as { nombre?: string; abreviatura?: string };
-  if (!nombre?.trim() || !abreviatura?.trim()) {
-    res.status(400).json({ error: 'Nombre y abreviatura son obligatorios.' });
-    return;
+  try {
+    const unidad = unidadFacade.crear(req.body.nombre || '', req.body.abreviatura || '');
+    res.status(201).json({ unidad });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
   }
-  const db = database.read();
-  if (
-    db.unidades.some(
-      (u) =>
-        u.nombre.toLowerCase() === nombre.trim().toLowerCase() ||
-        u.abreviatura.toLowerCase() === abreviatura.trim().toLowerCase()
-    )
-  ) {
-    res.status(409).json({ error: 'Ya existe una unidad con ese nombre o abreviatura.' });
-    return;
-  }
-  let created = null;
-  database.update((d) => {
-    created = { id: uid('uni'), nombre: nombre.trim(), abreviatura: abreviatura.trim(), activa: true };
-    d.unidades.push(created);
-  });
-  res.status(201).json({ unidad: created });
 });
 
 app.put('/api/unidades/:id', requireAuth, requireRole('ADMIN'), (req: AuthRequest, res: Response) => {
-  const { id } = req.params;
-  const { nombre, abreviatura, activa } = req.body;
-  const db = database.read();
-  const unidad = db.unidades.find((u) => u.id === id);
-  if (!unidad) {
-    res.status(404).json({ error: 'Unidad no encontrada.' });
-    return;
+  try {
+    const unidad = unidadFacade.actualizarOInactivar(String(req.params.id), req.body);
+    res.json({ unidad });
+  } catch (err) {
+    res.status(409).json({ error: (err as Error).message });
   }
-  if (activa === false && db.productos.some((p) => p.unidadId === id && p.activo)) {
-    res.status(409).json({ error: 'No se puede inactivar: existen materias primas activas vinculadas.' });
-    return;
-  }
-  database.update((d) => {
-    const u = d.unidades.find((x) => x.id === id)!;
-    if (nombre) u.nombre = nombre.trim();
-    if (abreviatura) u.abreviatura = abreviatura.trim();
-    if (activa !== undefined) u.activa = Boolean(activa);
-  });
-  res.json({ ok: true });
 });
 
 // ==========================================
-// SPRINT 2: CATEGORÍAS DE INVENTARIO (ADMIN)
+// RF003: CATEGORÍAS DE INVENTARIO (Composite)
 // ==========================================
 app.get('/api/categorias', requireAuth, requireRole('ADMIN'), (_req: AuthRequest, res: Response) => {
-  const db = database.read();
-  const data = db.categorias.map((c) => ({
-    ...c,
-    productosVinculados: db.productos.filter((p) => p.categoriaId === c.id && p.activo).length,
-  }));
-  res.json({ categorias: data });
+  res.json({ categorias: categoriaService.construirArbol() });
 });
 
 app.post('/api/categorias', requireAuth, requireRole('ADMIN'), (req: AuthRequest, res: Response) => {
-  const { nombre, descripcion } = req.body as { nombre?: string; descripcion?: string };
-  if (!nombre?.trim()) {
-    res.status(400).json({ error: 'El nombre de categoría es obligatorio.' });
-    return;
+  try {
+    const categoria = categoriaService.crear(req.body.nombre || '', req.body.descripcion || '');
+    res.status(201).json({ categoria });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
   }
-  const db = database.read();
-  if (db.categorias.some((c) => c.nombre.toLowerCase() === nombre.trim().toLowerCase())) {
-    res.status(409).json({ error: 'Ya existe una categoría con ese nombre.' });
-    return;
-  }
-  let created = null;
-  database.update((d) => {
-    created = { id: uid('cat'), nombre: nombre.trim(), descripcion: (descripcion || '').trim(), activa: true };
-    d.categorias.push(created);
-  });
-  res.status(201).json({ categoria: created });
 });
 
 app.put('/api/categorias/:id', requireAuth, requireRole('ADMIN'), (req: AuthRequest, res: Response) => {
-  const { id } = req.params;
-  const { nombre, descripcion, activa } = req.body;
-  const db = database.read();
-  const cat = db.categorias.find((c) => c.id === id);
-  if (!cat) {
-    res.status(404).json({ error: 'Categoría no encontrada.' });
-    return;
+  try {
+    const categoria = categoriaService.actualizar(String(req.params.id), req.body);
+    res.json({ categoria });
+  } catch (err) {
+    res.status(409).json({ error: (err as Error).message });
   }
-  if (activa === false && db.productos.some((p) => p.categoriaId === id && p.activo)) {
-    res.status(409).json({ error: 'No se puede inactivar la categoría mientras tenga insumos activos.' });
-    return;
-  }
-  database.update((d) => {
-    const c = d.categorias.find((x) => x.id === id)!;
-    if (nombre) c.nombre = nombre.trim();
-    if (descripcion !== undefined) c.descripcion = descripcion.trim();
-    if (activa !== undefined) c.activa = Boolean(activa);
+});
+
+// ==========================================
+// RF005: GESTIONAR COMPRAS Y KARDEX (Facade)
+// ==========================================
+app.get('/api/compras', requireAuth, requireRole('ADMIN'), (req: AuthRequest, res: Response) => {
+  const result = comprasFacade.listar({
+    sucursalId: req.query.sucursalId as string | undefined,
+    estado: req.query.estado as string | undefined,
+    proveedor: req.query.proveedor as string | undefined,
   });
-  res.json({ ok: true });
-});
-
-// ==========================================
-// SPRINT 3: CONSOLIDACIÓN DE INVENTARIO (ADMIN)
-// ==========================================
-app.get('/api/consolidaciones', requireAuth, requireRole('ADMIN'), (_req: AuthRequest, res: Response) => {
-  const db = database.read();
-  res.json({ consolidaciones: db.consolidaciones });
-});
-
-app.post('/api/consolidaciones/calcular', requireAuth, requireRole('ADMIN'), (req: AuthRequest, res: Response) => {
-  const { sucursalId, fecha, conteoId } = req.body as { sucursalId: string; fecha: string; conteoId?: string };
-  const db = database.read();
-  const conteo = conteoId
-    ? db.conteos.find((c) => c.id === conteoId)
-    : db.conteos.find((c) => c.sucursalId === sucursalId && c.fecha === fecha);
-
-  const detalles: ConsolidacionDetalle[] = db.productos
-    .filter((p) => p.activo)
-    .map((p) => {
-      const conteoInicial = p.stockPorSucursal[sucursalId] ?? 0;
-      const compras = db.compras
-        .filter((c) => c.sucursalId === sucursalId && c.estado === 'RECIBIDA' && c.fecha === fecha)
-        .reduce((acc, c) => {
-          const item = c.items.find((i) => i.productoId === p.id);
-          return acc + (item ? item.cantidad : 0);
-        }, 0);
-
-      const itemConteo = conteo?.items.find((i) => i.productoId === p.id);
-      const salidas = itemConteo?.egresar ?? 0;
-      const ingresos = itemConteo?.ingresar ?? 0;
-      const stockTeorico = round2(conteoInicial + compras + ingresos - salidas);
-      const conteoFisico = itemConteo ? itemConteo.cantidadTotal : stockTeorico;
-      const diferencia = round2(conteoFisico - stockTeorico);
-      const porcentajeVariacion = stockTeorico !== 0 ? round2((diferencia / stockTeorico) * 100) : 0;
-
-      return {
-        productoId: p.id,
-        sku: p.sku,
-        nombre: p.nombre,
-        conteoInicial,
-        compras,
-        salidas,
-        stockTeorico,
-        conteoFisico,
-        diferencia,
-        porcentajeVariacion,
-      };
-    });
-
-  let created: Consolidacion | null = null;
-  database.update((d) => {
-    created = {
-      id: uid('cons'),
-      fecha,
-      sucursalId,
-      estado: 'ABIERTA',
-      detalles,
-    };
-    d.consolidaciones.unshift(created);
-  });
-
-  res.status(201).json({ consolidacion: created });
-});
-
-app.post('/api/consolidaciones/:id/cerrar', requireAuth, requireRole('ADMIN'), (req: AuthRequest, res: Response) => {
-  const { id } = req.params;
-  const db = database.read();
-  const cons = db.consolidaciones.find((c) => c.id === id);
-  if (!cons) {
-    res.status(404).json({ error: 'Consolidación no encontrada.' });
-    return;
-  }
-  if (cons.estado === 'CERRADA') {
-    res.status(400).json({ error: 'La consolidación ya está cerrada e inmutable.' });
-    return;
-  }
-  database.update((d) => {
-    const target = d.consolidaciones.find((c) => c.id === id)!;
-    target.estado = 'CERRADA';
-    target.usuarioCierre = req.user!.nombre;
-    target.fechaCierre = new Date().toISOString();
-    // Congelar saldos físicos como nuevo stock base
-    for (const det of target.detalles) {
-      const prod = d.productos.find((p) => p.id === det.productoId);
-      if (prod) {
-        prod.stockPorSucursal[target.sucursalId] = det.conteoFisico;
-      }
-    }
-  });
-  res.json({ consolidacion: database.read().consolidaciones.find((c) => c.id === id) });
-});
-
-// ==========================================
-// SPRINT 4: GESTIÓN DE COMPRAS Y KARDEX (ADMIN)
-// ==========================================
-app.get('/api/compras', requireAuth, requireRole('ADMIN'), (_req: AuthRequest, res: Response) => {
-  const db = database.read();
-  res.json({ compras: db.compras, kardex: db.kardex.slice(0, 150) });
+  res.json(result);
 });
 
 app.post('/api/compras', requireAuth, requireRole('ADMIN'), (req: AuthRequest, res: Response) => {
-  const body = req.body as Partial<Compra>;
-  const ruc = String(body.proveedorRuc || '').trim();
-  if (!/^\d{13}$/.test(ruc)) {
-    res.status(400).json({ error: 'El RUC ecuatoriano debe tener exactamente 13 dígitos numéricos.' });
-    return;
+  try {
+    const compra = comprasFacade.registrarOrden(req.body, req.user!.nombre);
+    res.status(201).json({ compra });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
   }
-  if (!body.proveedorNombre?.trim() || !body.sucursalId || !body.fecha || !body.items?.length) {
-    res.status(400).json({ error: 'Proveedor, sucursal, fecha y al menos un insumo son obligatorios.' });
-    return;
-  }
-  const db = database.read();
-  const itemsValidados = body.items.map((item) => {
-    const prod = db.productos.find((p) => p.id === item.productoId);
-    const cantidad = Number(item.cantidad);
-    const costoUnitario = Number(item.costoUnitario);
-    return {
-      productoId: item.productoId,
-      nombre: prod?.nombre || item.nombre,
-      cantidad,
-      costoUnitario,
-      subtotal: round2(cantidad * costoUnitario),
-    };
-  });
-  if (itemsValidados.some((i) => i.cantidad <= 0 || i.costoUnitario <= 0)) {
-    res.status(400).json({ error: 'Todas las cantidades y costos deben ser mayores a 0.' });
-    return;
-  }
-  const total = round2(itemsValidados.reduce((acc, i) => acc + i.subtotal, 0));
-
-  let created: Compra | null = null;
-  database.update((d) => {
-    created = {
-      id: uid('cmp'),
-      numeroOrden: `OC-${String(d.compras.length + 1).padStart(4, '0')}`,
-      proveedorRuc: ruc,
-      proveedorNombre: body.proveedorNombre!.trim(),
-      sucursalId: body.sucursalId!,
-      fecha: body.fecha!,
-      estado: 'PENDIENTE',
-      usuarioRegistro: req.user!.nombre,
-      total,
-      items: itemsValidados,
-    };
-    d.compras.unshift(created);
-  });
-  res.status(201).json({ compra: created });
 });
 
 app.post('/api/compras/:id/recibir', requireAuth, requireRole('ADMIN'), (req: AuthRequest, res: Response) => {
-  const { id } = req.params;
-  const db = database.read();
-  const compra = db.compras.find((c) => c.id === id);
-  if (!compra) {
-    res.status(404).json({ error: 'Orden de compra no encontrada.' });
-    return;
+  try {
+    const compra = comprasFacade.recibirOrden(String(req.params.id), req.user!.nombre);
+    res.json({ compra });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
   }
-  if (compra.estado !== 'PENDIENTE') {
-    res.status(400).json({ error: 'Solo se pueden recibir órdenes en estado PENDIENTE.' });
-    return;
-  }
-  database.update((d) => {
-    const cmp = d.compras.find((c) => c.id === id)!;
-    const now = new Date().toISOString();
-    cmp.estado = 'RECIBIDA';
-    cmp.usuarioRecepcion = req.user!.nombre;
-    cmp.fechaRecepcion = now;
-    for (const item of cmp.items) {
-      const prod = d.productos.find((p) => p.id === item.productoId);
-      if (prod) {
-        const saldoAnterior = prod.stockPorSucursal[cmp.sucursalId] ?? 0;
-        const saldoNuevo = round2(saldoAnterior + item.cantidad);
-        prod.stockPorSucursal[cmp.sucursalId] = saldoNuevo;
-        d.kardex.unshift({
-          id: uid('kdx'),
-          fecha: now,
-          sucursalId: cmp.sucursalId,
-          productoId: prod.id,
-          productoNombre: prod.nombre,
-          tipo: 'COMPRA',
-          cantidad: item.cantidad,
-          saldoAnterior,
-          saldoNuevo,
-          referencia: cmp.numeroOrden,
-          usuario: req.user!.nombre,
-        });
-      }
-    }
-  });
-  res.json({ compra: database.read().compras.find((c) => c.id === id) });
 });
 
 app.post('/api/compras/:id/anular', requireAuth, requireRole('ADMIN'), (req: AuthRequest, res: Response) => {
-  const { id } = req.params;
-  const { motivo } = req.body as { motivo?: string };
-  if (!motivo?.trim()) {
-    res.status(400).json({ error: 'Debe ingresar un motivo obligatorio para anular la compra.' });
-    return;
+  try {
+    const compra = comprasFacade.anularOrden(String(req.params.id), req.body.motivo || '', req.user!.nombre);
+    res.json({ compra });
+  } catch (err) {
+    res.status(409).json({ error: (err as Error).message });
   }
-  const db = database.read();
-  const compra = db.compras.find((c) => c.id === id);
-  if (!compra) {
-    res.status(404).json({ error: 'Orden de compra no encontrada.' });
-    return;
-  }
-  if (compra.estado === 'ANULADA') {
-    res.status(400).json({ error: 'La orden ya fue anulada.' });
-    return;
-  }
-  if (compra.estado === 'RECIBIDA') {
-    for (const item of compra.items) {
-      const prod = db.productos.find((p) => p.id === item.productoId);
-      const stockActual = prod?.stockPorSucursal[compra.sucursalId] ?? 0;
-      if (stockActual < item.cantidad) {
-        res.status(409).json({
-          error: `Stock insuficiente en ${item.nombre} (${stockActual}) para revertir ${item.cantidad} sin dejar saldo negativo.`,
-        });
-        return;
-      }
-    }
-  }
-
-  database.update((d) => {
-    const cmp = d.compras.find((c) => c.id === id)!;
-    const estabaRecibida = cmp.estado === 'RECIBIDA';
-    cmp.estado = 'ANULADA';
-    cmp.motivoAnulacion = motivo.trim();
-    if (estabaRecibida) {
-      const now = new Date().toISOString();
-      for (const item of cmp.items) {
-        const prod = d.productos.find((p) => p.id === item.productoId);
-        if (prod) {
-          const saldoAnterior = prod.stockPorSucursal[cmp.sucursalId] ?? 0;
-          const saldoNuevo = round2(saldoAnterior - item.cantidad);
-          prod.stockPorSucursal[cmp.sucursalId] = saldoNuevo;
-          d.kardex.unshift({
-            id: uid('kdx'),
-            fecha: now,
-            sucursalId: cmp.sucursalId,
-            productoId: prod.id,
-            productoNombre: prod.nombre,
-            tipo: 'ANULACION_COMPRA',
-            cantidad: item.cantidad,
-            saldoAnterior,
-            saldoNuevo,
-            referencia: `${cmp.numeroOrden} (${motivo.trim()})`,
-            usuario: req.user!.nombre,
-          });
-        }
-      }
-    }
-  });
-  res.json({ compra: database.read().compras.find((c) => c.id === id) });
 });
 
 // ==========================================
