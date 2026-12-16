@@ -1,0 +1,29 @@
+{
+  "name": "simp-bacam-urban-food",
+  "version": "1.0.0",
+  "description": "Sistema de Inventario de Materia Prima (SIMP) - Bacam Urban Food",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently \"npm.cmd run dev:server\" \"npm.cmd run dev:client\"",
+    "dev:server": "tsx watch server/index.ts",
+    "dev:client": "vite",
+    "build": "tsc --noEmit && tsc -p tsconfig.server.json && vite build",
+    "start": "node dist-server/index.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "multer": "^1.4.5-lts.1",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/multer": "^1.4.12",
+    "@types/node": "^22.10.2",
+    "concurrently": "^9.1.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  }
+}
