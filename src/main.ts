@@ -44,7 +44,7 @@ function renderLogin(errorMsg = ''): void {
           <strong style="font-size:18px;">Bacam Urban Food</strong>
         </div>
         <p style="color:#6b7280;margin:0 0 18px;font-size:13px;">
-          Sistema de Inventario de Materia Prima · Sprints 0–4
+          Sistema de Inventario de Materia Prima · Sprints 0–3
         </p>
         ${errorMsg ? `<div class="alert-banner alert-error">${errorMsg}</div>` : ''}
         <form id="login-form">
@@ -97,43 +97,94 @@ function renderLogin(errorMsg = ''): void {
 function renderApp(): void {
   if (!currentUser) return;
 
-  // Control estricto de rol: Cajeros solo ven Conteo Manual
-  const tabs: { id: TabId; label: string }[] =
-    currentUser.role === 'ADMIN'
-      ? [
-          { id: 'excel', label: 'Excel POS & Conciliación' },
-          { id: 'conteo', label: 'Conteo Manual (RF010)' },
-          { id: 'catalogo', label: 'Productos (RF001)' },
-          { id: 'unidades', label: 'Unidades y Categorías (RF002-003)' },
-          { id: 'compras', label: 'Compras y Kardex (RF005)' },
-          { id: 'sistema', label: 'Sistema y Auditoría (RF009)' },
-        ]
-      : [{ id: 'conteo', label: 'Conteo Manual' }];
+  const isAdmin = currentUser.role === 'ADMIN';
+
+  const sidebarGroups: Array<{ group: string; items: Array<{ id: TabId; label: string; icon: string }> }> = [
+    {
+      group: 'Operación Diaria',
+      items: [
+        { id: 'excel', label: 'Excel POS & Conciliación', icon: '📊' },
+        { id: 'conteo', label: 'Conteo Manual (RF010)', icon: '📋' },
+      ],
+    },
+    {
+      group: 'Catálogos Maestros',
+      items: [
+        { id: 'catalogo', label: 'Productos (RF001)', icon: '📦' },
+        { id: 'unidades', label: 'Unidades y Categorías', icon: '⚖️' },
+      ],
+    },
+    {
+      group: 'Compras y Seguridad',
+      items: [
+        { id: 'compras', label: 'Compras y Kardex (RF005)', icon: '🧾' },
+        { id: 'sistema', label: 'Sistema y Auditoría (RF009)', icon: '🛡️' },
+      ],
+    },
+  ];
+
+  const activeLabel =
+    sidebarGroups.flatMap((g) => g.items).find((i) => i.id === activeTab)?.label || 'Conteo Manual';
 
   appEl.innerHTML = `
     <header class="topbar">
       <div class="topbar-brand">
+        ${isAdmin ? '<button type="button" class="mobile-menu-btn" id="btn-toggle-sidebar" aria-label="Abrir menú">☰</button>' : ''}
         <span class="brand-badge">SIMP</span>
         <span>Bacam Urban Food</span>
+        <span style="color:#9ca3af;font-weight:400;font-size:13px;">/ ${activeLabel}</span>
       </div>
-      <nav class="topbar-nav">
-        ${tabs
-          .map(
-            (t) =>
-              `<button type="button" class="nav-btn ${activeTab === t.id ? 'active' : ''}" data-tab="${t.id}">${t.label}</button>`
-          )
-          .join('')}
-      </nav>
       <div class="topbar-user">
         <span>${currentUser.nombre}</span>
         <span class="role-pill">${currentUser.role}</span>
         <button type="button" class="btn btn-secondary btn-sm" id="btn-logout">Salir</button>
       </div>
     </header>
-    <main class="container" id="view-container"></main>
+    ${
+      isAdmin
+        ? `
+      <div class="admin-shell">
+        <aside class="sidebar" id="admin-sidebar" aria-label="Menú principal de administración">
+          ${sidebarGroups
+            .map(
+              (g) => `
+            <div>
+              <div class="sidebar-section-label">${g.group}</div>
+              <nav class="sidebar-nav">
+                ${g.items
+                  .map(
+                    (t) => `
+                  <button
+                    type="button"
+                    class="sidebar-btn ${activeTab === t.id ? 'active' : ''}"
+                    data-tab="${t.id}"
+                    ${activeTab === t.id ? 'aria-current="page"' : ''}
+                  >
+                    <span aria-hidden="true">${t.icon}</span>
+                    <span>${t.label}</span>
+                  </button>`
+                  )
+                  .join('')}
+              </nav>
+            </div>`
+            )
+            .join('')}
+          <div class="sidebar-footer">
+            Alcance activo: <strong>Sprints 0–3</strong><br />
+            3 sucursales conectadas
+          </div>
+        </aside>
+        <main class="admin-main" id="view-container"></main>
+      </div>`
+        : `<main class="container" id="view-container"></main>`
+    }
   `;
 
-  document.querySelectorAll('.nav-btn').forEach((btn) => {
+  document.getElementById('btn-toggle-sidebar')?.addEventListener('click', () => {
+    document.getElementById('admin-sidebar')?.classList.toggle('open');
+  });
+
+  document.querySelectorAll('.sidebar-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       activeTab = (btn as HTMLElement).dataset.tab as TabId;
       renderApp();
